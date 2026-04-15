@@ -7,10 +7,11 @@
   "type": "commonjs",
   "main": "index.js",
   "scripts": {
+    "start": "node src/client.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "dependencies": {
-    "grenache-nodejs-http": "^1.0.1",
-    "grenache-nodejs-link": "^1.0.2"
+    "grenache-nodejs-link": "^1.0.2",
+    "grenache-nodejs-ws": "^1.0.0"
   }
 }
