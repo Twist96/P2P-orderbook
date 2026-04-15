@@ -2,10 +2,13 @@
 
 const { PeerRPCServer, PeerRPCClient } = require("grenache-nodejs-ws");
 const Link = require("grenache-nodejs-link");
+const { randomUUID } = require("crypto");
 const Order = require("./Order");
 const OrderBook = require("./OrderBook");
 
 const SERVICE_NAME = "orderbook_sync";
+const LOCK_TIMEOUT = 5000;
+const LOCK_RETRY_MS = () => 100 + Math.random() * 200;
 
 const link = new Link({ grape: "http://127.0.0.1:30001" });
 link.start();
@@ -26,53 +29,98 @@ process.on("uncaughtException", (err) =>
   console.error("Uncaught exception:", err.message),
 );
 
+const peerId = randomUUID();
+let lockHolder = null;
 const book = new OrderBook();
 
-// Announce this peer non DHT every second
 setInterval(() => {
   link.announce(SERVICE_NAME, port, {});
 }, 1000);
 
-// Receive orders from other peers
 service.on("request", (rid, key, payload, handler) => {
+  if (payload.type === "lock_acquire") {
+    if (lockHolder !== null && lockHolder !== payload.peerId) {
+      handler.reply(null, { granted: false });
+    } else {
+      lockHolder = payload.peerId;
+      handler.reply(null, { granted: true });
+    }
+    return;
+  }
+
+  if (payload.type === "lock_release") {
+    if (lockHolder === payload.peerId) lockHolder = null;
+    handler.reply(null, { status: "ok" });
+    return;
+  }
+
   if (payload.type === "fill") {
     book.applyFill(payload.id, payload.quantity);
     handler.reply(null, { status: "ok" });
     return;
   }
 
-  if (!book.hasOrder(payload.id)) {
-    const order = Object.assign(
-      new Order(payload.side, payload.price, payload.quantity),
-      payload,
-    );
-    console.log("Received order from peer:", order);
-    book.addOrder(order);
-    console.log(
-      "Book state - bids:",
-      book.bids.length,
-      "asks:",
-      book.asks.length,
-    );
+  if (payload.type === "order") {
+    if (!book.hasOrder(payload.id)) {
+      const order = Object.assign(
+        new Order(payload.side, payload.price, payload.quantity),
+        payload,
+      );
+      console.log("Received order from peer:", order);
+      book.storeOrder(order); // store only — submitter already matched
+      console.log(
+        "Book state - bids:",
+        book.bids.length,
+        "asks:",
+        book.asks.length,
+      );
+    }
+    handler.reply(null, { status: "ok" });
+    return;
   }
-  handler.reply(null, { status: "ok" });
+
+  handler.reply(null, { status: "unknown" });
 });
 
-// Submit a new order locally and broadcast to other peers
-function submitOrder(side, price, quantity) {
-  const order = new Order(side, price, quantity);
-  book.addOrder(order);
+function acquireLock() {
+  return new Promise((resolve, reject) => {
+    if (lockHolder !== null && lockHolder !== peerId) {
+      return setTimeout(
+        () => acquireLock().then(resolve, reject),
+        LOCK_RETRY_MS(),
+      );
+    }
+    lockHolder = peerId; // optimistically claim locally
+    client.map(
+      SERVICE_NAME,
+      { type: "lock_acquire", peerId },
+      { timeout: LOCK_TIMEOUT },
+      (err, results) => {
+        const denied =
+          !err && results && results.some((r) => r && !r.granted);
+        if (denied) {
+          lockHolder = null; // revert — a peer denied us
+          return setTimeout(
+            () => acquireLock().then(resolve, reject),
+            LOCK_RETRY_MS(),
+          );
+        }
+        resolve();
+      },
+    );
+  });
+}
 
-  client.map(
-    SERVICE_NAME,
-    { type: "order", ...order },
-    { timeout: 10000 },
-    (err, result) => {
-      if (err) console.log("Broadcast error:", err.message);
-    },
-  );
-  console.log("Submited order:", order);
-  console.log("Book state - bids:", book.bids.length, "ask:", book.asks.length);
+function releaseLock() {
+  lockHolder = null;
+  return new Promise((resolve) => {
+    client.map(
+      SERVICE_NAME,
+      { type: "lock_release", peerId },
+      { timeout: LOCK_TIMEOUT },
+      () => resolve(),
+    );
+  });
 }
 
 book.on("fill", ({ id, quantity }) => {
@@ -80,13 +128,38 @@ book.on("fill", ({ id, quantity }) => {
     SERVICE_NAME,
     { type: "fill", id, quantity },
     { timeout: 5000 },
-    (err, result) => {
-      if (err) console.log("Broadcast error:", err.message);
+    (err) => {
+      if (err) console.log("Fill broadcast error:", err.message);
     },
   );
 });
 
-//Example: submit a test otder after 2s (so peers have time to announce)
+async function submitOrder(side, price, quantity) {
+  const order = new Order(side, price, quantity);
+
+  await acquireLock();
+  try {
+    book.addOrder(order); // match locally → fills emitted → broadcast via book.on('fill')
+
+    await new Promise((resolve) => {
+      client.map(
+        SERVICE_NAME,
+        { type: "order", peerId, ...order }, // post-match quantity
+        { timeout: 10000 },
+        (err) => {
+          if (err) console.log("Broadcast error:", err.message);
+          resolve();
+        },
+      );
+    });
+  } finally {
+    await releaseLock();
+  }
+
+  console.log("Submitted order:", order);
+  console.log("Book state - bids:", book.bids.length, "asks:", book.asks.length);
+}
+
 setTimeout(() => {
   submitOrder("sell", 100, 10);
 }, 15000);

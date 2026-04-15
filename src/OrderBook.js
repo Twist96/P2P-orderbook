@@ -49,6 +49,19 @@ class OrderBook extends EventEmitter {
     }
   }
 
+  storeOrder(order) {
+    if (this._seen.has(order.id)) return;
+    this._seen.add(order.id);
+    if (order.quantity <= 0) return;
+    if (order.side === "buy") {
+      this.bids.push(order);
+      this.bids.sort((a, b) => b.price - a.price);
+    } else {
+      this.asks.push(order);
+      this.asks.sort((a, b) => a.price - b.price);
+    }
+  }
+
   applyFill(id, quantity) {
     const order = [...this.bids, ...this.asks].find((o) => o.id === id);
     if (!order) return;

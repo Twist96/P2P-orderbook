@@ -25,3 +25,19 @@ console.log(
   "Test 3 - partial match, 4 remains on ask side:",
   book.asks.length === 1 && book.asks[0].quantity === 4,
 ); //true
+
+// Test 4: storeOrder adds at given quantity without matching
+const sell3 = new Order("sell", 100, 3); // simulates a post-match quantity from a peer
+book.storeOrder(sell3);
+console.log(
+  "Test 4 - storeOrder adds at given quantity without matching:",
+  book.asks.length === 2 && book.asks.some((o) => o.id === sell3.id && o.quantity === 3),
+); // true
+
+// Test 5: storeOrder ignores fully matched orders (quantity = 0)
+const sell4 = new Order("sell", 100, 0);
+book.storeOrder(sell4);
+console.log(
+  "Test 5 - storeOrder skips zero-quantity order:",
+  book.asks.length === 2 && !book.asks.some((o) => o.id === sell4.id),
+); // true
