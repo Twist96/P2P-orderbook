@@ -1,0 +1,16 @@
+{
+  "name": "bfx-challange",
+  "version": "1.0.0",
+  "description": "",
+  "license": "ISC",
+  "author": "tochi",
+  "type": "commonjs",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "dependencies": {
+    "grenache-nodejs-http": "^1.0.1",
+    "grenache-nodejs-link": "^1.0.2"
+  }
+}
